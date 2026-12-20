@@ -208,7 +208,8 @@ pub enum Plan {
 /// The idle source for one account: the usage endpoint with Claude Code's
 /// token, else (no readable token) `claude -p /usage`. An expired or
 /// refused token also goes to `/usage`: Claude Code renews its own sign-in
-/// there, and `/usage` sends no message.
+/// there, and `/usage` sends no message. So does an endpoint the app can't
+/// reach: on some PCs only the app's own TLS connection gets reset.
 pub fn poll_idle(
     claude: Option<&Path>,
     config_dir: &Path,
@@ -216,7 +217,7 @@ pub fn poll_idle(
     now: DateTime<Utc>,
 ) -> Result<UsageReading, UsageError> {
     match (crate::oauth::poll_endpoint(config_dir, home, now), claude) {
-        (Some(Err(e @ (UsageError::TokenExpired | UsageError::TokenRejected))), Some(c)) => {
+        (Some(Err(e)), Some(c)) if asks_the_cli(&e) => {
             log::info!("{}: {e}; asking claude /usage", config_dir.display());
             usage::poll_account(c, config_dir, home, now)
         }
@@ -224,6 +225,12 @@ pub fn poll_idle(
         (None, Some(c)) => usage::poll_account(c, config_dir, home, now),
         (None, None) => Err(UsageError::Spawn("no Claude Code sign-in or claude CLI found".into())),
     }
+}
+
+/// Endpoint misses that `claude -p /usage` can answer instead. A rate limit
+/// is not one: `/usage` asks the same endpoint.
+fn asks_the_cli(e: &UsageError) -> bool {
+    matches!(e, UsageError::TokenExpired | UsageError::TokenRejected | UsageError::Offline(_))
 }
 
 /// One account's poll outcome, with where it came from.
@@ -294,6 +301,14 @@ mod tests {
         assert_eq!(poll_idle(None, &cfg, &dir, now), Err(UsageError::TokenExpired));
         assert!(poll_idle(Some(&fake), &cfg, &dir, now).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreachable_endpoint_asks_the_cli_but_a_rate_limit_does_not() {
+        assert!(asks_the_cli(&UsageError::Offline("os error 10054".into())));
+        assert!(asks_the_cli(&UsageError::TokenExpired));
+        assert!(asks_the_cli(&UsageError::TokenRejected));
+        assert!(!asks_the_cli(&UsageError::RateLimited { retry_after_secs: 60 }));
     }
 
     #[test]
