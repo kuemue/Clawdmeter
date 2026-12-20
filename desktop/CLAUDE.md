@@ -93,7 +93,9 @@ Per account (`probe.rs`, `oauth.rs`):
 - **Clawdmeter never refreshes the token.** On an expired or rejected token,
   or none readable, it falls back to `claude -p /usage` (Claude Code
   refreshes its own token, and that doesn't start a window), under the same
-  backoff.
+  backoff. An unreachable endpoint falls back too (some PCs reset only the
+  app's own TLS connection); if `/usage` also misses, the error stays
+  "offline".
 - **The probe must never start a window** (owner's rule). `choose_source`
   allows it only when the last known five-hour reset is more than 5 min away,
   or a prompt/tool event from that account came after it, within 5 h

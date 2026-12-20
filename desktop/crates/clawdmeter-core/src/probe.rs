@@ -219,7 +219,7 @@ pub fn poll_idle(
     match (crate::oauth::poll_endpoint(config_dir, home, now), claude) {
         (Some(Err(e)), Some(c)) if asks_the_cli(&e) => {
             log::info!("{}: {e}; asking claude /usage", config_dir.display());
-            usage::poll_account(c, config_dir, home, now)
+            keep_offline(e, usage::poll_account(c, config_dir, home, now), config_dir)
         }
         (Some(r), _) => r,
         (None, Some(c)) => usage::poll_account(c, config_dir, home, now),
@@ -231,6 +231,23 @@ pub fn poll_idle(
 /// is not one: `/usage` asks the same endpoint.
 fn asks_the_cli(e: &UsageError) -> bool {
     matches!(e, UsageError::TokenExpired | UsageError::TokenRejected | UsageError::Offline(_))
+}
+
+/// After an unreachable endpoint, only a reading from `/usage` counts: a
+/// truly offline PC keeps "Couldn't reach Claude" instead of whatever the CLI
+/// says when it can't connect either.
+fn keep_offline(
+    endpoint: UsageError,
+    cli: Result<UsageReading, UsageError>,
+    config_dir: &Path,
+) -> Result<UsageReading, UsageError> {
+    match (endpoint, cli) {
+        (UsageError::Offline(e), Err(cli)) => {
+            log::info!("{}: claude /usage missed too: {cli}", config_dir.display());
+            Err(UsageError::Offline(e))
+        }
+        (_, cli) => cli,
+    }
 }
 
 /// One account's poll outcome, with where it came from.
@@ -309,6 +326,16 @@ mod tests {
         assert!(asks_the_cli(&UsageError::TokenExpired));
         assert!(asks_the_cli(&UsageError::TokenRejected));
         assert!(!asks_the_cli(&UsageError::RateLimited { retry_after_secs: 60 }));
+    }
+
+    #[test]
+    fn offline_endpoint_keeps_its_error_unless_the_cli_reads_usage() {
+        let dir = Path::new("cfg");
+        let offline = || UsageError::Offline("os error 10054".into());
+        assert_eq!(keep_offline(offline(), Err(UsageError::Timeout), dir), Err(offline()));
+        assert_eq!(keep_offline(offline(), Err(UsageError::RateLimited { retry_after_secs: 60 }), dir), Err(offline()));
+        // An expired token still reports what the CLI said.
+        assert_eq!(keep_offline(UsageError::TokenExpired, Err(UsageError::Timeout), dir), Err(UsageError::Timeout));
     }
 
     #[test]
